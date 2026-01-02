@@ -198,55 +198,18 @@ bool executeQuery5(
 }
 
 
-bool outputResults(const std::string& result_path, const std::map<std::string, double>& results) {
-     std::unordered_map<int,int> custNation;
-    std::unordered_map<int,int> suppNation;
-    std::unordered_map<int,std::string> nationName;
-    std::unordered_map<int,int> nationRegion;
-    std::unordered_map<int,Orders> orderMap;
+bool outputResults(const std::string& path,
+                   const std::map<std::string,double>& results) {
 
-    for (const auto& c : customers) custNation[c.custkey] = c.nationkey;
-    for (const auto& s : suppliers) suppNation[s.suppkey] = s.nationkey;
-    for (const auto& n : nations) {
-        nationName[n.nationkey] = n.name;
-        nationRegion[n.nationkey] = n.regionkey;
-    }
-    for (const auto& o : orders) {
-        if (o.orderdate >= start_date && o.orderdate < end_date)
-            orderMap[o.orderkey] = o;
-    }
+    std::vector<std::pair<std::string,double>> v(results.begin(), results.end());
+    std::sort(v.begin(), v.end(),
+              [](const auto& a, const auto& b){ return a.second > b.second; });
 
-    int asia_region = -1;
-    for (const auto& r : regions)
-        if (r.name == r_name) asia_region = r.regionkey;
-
-    auto worker = [&](int tid){
-        std::map<std::string,double> local;
-        for (size_t i = tid; i < lineitems.size(); i += num_threads) {
-            const auto& li = lineitems[i];
-            auto itOrder = orderMap.find(li.orderkey);
-            if (itOrder == orderMap.end()) continue;
-
-            const Orders& o = itOrder->second;
-            int custNat = custNation[o.custkey];
-            int suppNat = suppNation[li.suppkey];
-
-            if (custNat != suppNat) continue;
-            if (nationRegion[suppNat] != asia_region) continue;
-
-            local[nationName[suppNat]] += li.price * (1.0 - li.discount);
-        }
-
-        std::lock_guard<std::mutex> g(result_mutex);
-        for (const auto& p : local)
-            results[p.first] += p.second;
-    };
-
-    std::vector<std::thread> threads;
-    for (int i = 0; i < num_threads; i++)
-        threads.emplace_back(worker, i);
-    for (auto& t : threads)
-        t.join();
+    std::ofstream out(path);
+    for (const auto& p : v)
+        out << p.first << " | "
+            << std::fixed << std::setprecision(2)
+            << p.second << "\n";
 
     return true;
 }

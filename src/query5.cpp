@@ -1,4 +1,3 @@
-#include "query5.hpp"
 #include <iostream>
 #include <fstream>
 #include <sstream>
@@ -9,207 +8,331 @@
 #include <unordered_map>
 #include <map>
 #include <algorithm>
-#include<functional>
-#include<iomanip>
+#include <iomanip>
 
+using namespace std;
 
-struct Customer { int custkey, nationkey; };
-struct Orders { int orderkey, custkey; std::string orderdate; };
-struct LineItem { int orderkey, suppkey; double price, discount; };
-struct Supplier { int suppkey, nationkey; };
-struct Nation { int nationkey, regionkey; std::string name; };
-struct Region { int regionkey; std::string name; };
+/* ============================================================
+   STRUCT DEFINITIONS
+   Each struct represents one TPCH table row
+   ============================================================ */
 
-std::mutex result_mutex;
-// Function to parse command line arguments
-bool parseArgs(int argc, char* argv[], std::string& r_name, std::string& start_date, std::string& end_date, int& num_threads, std::string& table_path, std::string& result_path) {
+// CUSTOMER table (only required columns)
+struct Customer {
+    int custkey;
+    int nationkey;
+};
+
+// ORDERS table
+struct Orders {
+    int orderkey;
+    int custkey;
+    string orderdate;
+};
+
+// LINEITEM table
+struct LineItem {
+    int orderkey;
+    int suppkey;
+    double price;
+    double discount;
+};
+
+// SUPPLIER table
+struct Supplier {
+    int suppkey;
+    int nationkey;
+};
+
+// NATION table
+struct Nation {
+    int nationkey;
+    int regionkey;
+    string name;
+};
+
+// REGION table
+struct Region {
+    int regionkey;
+    string name;
+};
+
+/* ============================================================
+   GLOBAL MUTEX
+   Used to protect shared result map when using threads
+   ============================================================ */
+mutex result_mutex;
+
+/* ============================================================
+   COMMAND LINE ARGUMENT PARSER
+   Reads arguments passed from terminal
+   ============================================================ */
+bool parseArgs(int argc, char* argv[],
+               string& r_name,
+               string& start_date,
+               string& end_date,
+               int& num_threads,
+               string& table_path,
+               string& result_path) {
+
     for (int i = 1; i < argc; i++) {
-        std::string arg = argv[i];
+        string arg = argv[i];
+
         if (arg == "--r_name") r_name = argv[++i];
         else if (arg == "--start_date") start_date = argv[++i];
         else if (arg == "--end_date") end_date = argv[++i];
-        else if (arg == "--threads") num_threads = std::stoi(argv[++i]);
+        else if (arg == "--threads") num_threads = stoi(argv[++i]);
         else if (arg == "--table_path") table_path = argv[++i];
         else if (arg == "--result_path") result_path = argv[++i];
     }
     return true;
 }
 
-template<typename T>
-bool readTable(const std::string& file,
-               std::vector<T>& data,
-               std::function<T(std::string&)> parser) {
+/* ============================================================
+   FILE READING FUNCTIONS
+   Each function reads one .tbl file line by line
+   ============================================================ */
 
-    std::ifstream in(file);
+bool readCustomer(const string& file, vector<Customer>& customers) {
+    ifstream in(file);
     if (!in) return false;
 
-    std::string line;
-    while (std::getline(in, line)) {
-        data.push_back(parser(line));
+    string line, temp;
+    while (getline(in, line)) {
+        stringstream ss(line);
+        Customer c;
+
+        getline(ss, temp, '|'); c.custkey = stoi(temp);
+        getline(ss, temp, '|'); // skip name
+        getline(ss, temp, '|'); // skip address
+        getline(ss, temp, '|'); c.nationkey = stoi(temp);
+
+        customers.push_back(c);
     }
     return true;
 }
 
+bool readOrders(const string& file, vector<Orders>& orders) {
+    ifstream in(file);
+    if (!in) return false;
 
-// Function to read TPCH data from the specified paths
-bool readTPCHData(const std::string& path,
-                  std::vector<Customer>& customers,
-                  std::vector<Orders>& orders,
-                  std::vector<LineItem>& lineitems,
-                  std::vector<Supplier>& suppliers,
-                  std::vector<Nation>& nations,
-                  std::vector<Region>& regions) {
-    return
-    readTable<Customer>(path + "/customer.tbl", customers, [](std::string& l){
-        std::stringstream ss(l);
-        Customer c;
-        std::string tmp;
-
-        std::getline(ss, tmp, '|'); c.custkey = std::stoi(tmp);
-        std::getline(ss, tmp, '|'); // skip name
-        std::getline(ss, tmp, '|'); // skip address
-        std::getline(ss, tmp, '|'); c.nationkey = std::stoi(tmp);
-        return c;
-    }) &&
-
-    readTable<Orders>(path + "/orders.tbl", orders, [](std::string& l){
-        std::stringstream ss(l);
+    string line, temp;
+    while (getline(in, line)) {
+        stringstream ss(line);
         Orders o;
-        std::string tmp;
 
-        std::getline(ss, tmp, '|'); o.orderkey = std::stoi(tmp);
-        std::getline(ss, tmp, '|'); o.custkey = std::stoi(tmp);
-        std::getline(ss, tmp, '|');
-        std::getline(ss, o.orderdate, '|');
-        return o;
-    }) &&
+        getline(ss, temp, '|'); o.orderkey = stoi(temp);
+        getline(ss, temp, '|'); o.custkey = stoi(temp);
+        getline(ss, temp, '|'); // skip status
+        getline(ss, o.orderdate, '|');
 
-    readTable<LineItem>(path + "/lineitem.tbl", lineitems, [](std::string& l){
-        std::stringstream ss(l);
-        LineItem li;
-        std::string tmp;
-
-        std::getline(ss, tmp, '|'); li.orderkey = std::stoi(tmp);
-        std::getline(ss, tmp, '|'); // partkey
-        std::getline(ss, tmp, '|'); li.suppkey = std::stoi(tmp);
-        std::getline(ss, tmp, '|'); // linenumber
-        std::getline(ss, tmp, '|'); // quantity
-        std::getline(ss, tmp, '|'); li.price = std::stod(tmp);
-        std::getline(ss, tmp, '|'); li.discount = std::stod(tmp);
-        return li;
-    }) &&
-
-    readTable<Supplier>(path + "/supplier.tbl", suppliers, [](std::string& l){
-        std::stringstream ss(l);
-        Supplier s;
-        std::string tmp;
-
-        std::getline(ss, tmp, '|'); s.suppkey = std::stoi(tmp);
-        std::getline(ss, tmp, '|');
-        std::getline(ss, tmp, '|');
-        std::getline(ss, tmp, '|'); s.nationkey = std::stoi(tmp);
-        return s;
-    }) &&
-
-    readTable<Nation>(path + "/nation.tbl", nations, [](std::string& l){
-        std::stringstream ss(l);
-        Nation n;
-        std::string tmp;
-
-        std::getline(ss, tmp, '|'); n.nationkey = std::stoi(tmp);
-        std::getline(ss, n.name, '|');
-        std::getline(ss, tmp, '|'); n.regionkey = std::stoi(tmp);
-        return n;
-    }) &&
-
-    readTable<Region>(path + "/region.tbl", regions, [](std::string& l){
-        std::stringstream ss(l);
-        Region r;
-        std::string tmp;
-
-        std::getline(ss, tmp, '|'); r.regionkey = std::stoi(tmp);
-        std::getline(ss, r.name, '|');
-        return r;
-    });
+        orders.push_back(o);
+    }
+    return true;
 }
 
+bool readLineItem(const string& file, vector<LineItem>& lineitems) {
+    ifstream in(file);
+    if (!in) return false;
 
+    string line, temp;
+    while (getline(in, line)) {
+        stringstream ss(line);
+        LineItem li;
 
-bool executeQuery5(
-    const std::string& r_name, const std::string& start_date, const std::string& end_date,
-    int num_threads,
-    const std::vector<Customer>& customers,
-    const std::vector<Orders>& orders,
-    const std::vector<LineItem>& lineitems,
-    const std::vector<Supplier>& suppliers,
-    const std::vector<Nation>& nations,
-    const std::vector<Region>& regions,
-    std::map<std::string,double>& results) {
-     std::unordered_map<int,int> custNation;
-    std::unordered_map<int,int> suppNation;
-    std::unordered_map<int,std::string> nationName;
-    std::unordered_map<int,int> nationRegion;
-    std::unordered_map<int,Orders> orderMap;
+        getline(ss, temp, '|'); li.orderkey = stoi(temp);
+        getline(ss, temp, '|'); // skip partkey
+        getline(ss, temp, '|'); li.suppkey = stoi(temp);
+        getline(ss, temp, '|'); // skip linenumber
+        getline(ss, temp, '|'); // skip quantity
+        getline(ss, temp, '|'); li.price = stod(temp);
+        getline(ss, temp, '|'); li.discount = stod(temp);
 
-    for (const auto& c : customers) custNation[c.custkey] = c.nationkey;
-    for (const auto& s : suppliers) suppNation[s.suppkey] = s.nationkey;
-    for (const auto& n : nations) {
+        lineitems.push_back(li);
+    }
+    return true;
+}
+
+bool readSupplier(const string& file, vector<Supplier>& suppliers) {
+    ifstream in(file);
+    if (!in) return false;
+
+    string line, temp;
+    while (getline(in, line)) {
+        stringstream ss(line);
+        Supplier s;
+
+        getline(ss, temp, '|'); s.suppkey = stoi(temp);
+        getline(ss, temp, '|'); // skip name
+        getline(ss, temp, '|'); // skip address
+        getline(ss, temp, '|'); s.nationkey = stoi(temp);
+
+        suppliers.push_back(s);
+    }
+    return true;
+}
+
+bool readNation(const string& file, vector<Nation>& nations) {
+    ifstream in(file);
+    if (!in) return false;
+
+    string line, temp;
+    while (getline(in, line)) {
+        stringstream ss(line);
+        Nation n;
+
+        getline(ss, temp, '|'); n.nationkey = stoi(temp);
+        getline(ss, n.name, '|');
+        getline(ss, temp, '|'); n.regionkey = stoi(temp);
+
+        nations.push_back(n);
+    }
+    return true;
+}
+
+bool readRegion(const string& file, vector<Region>& regions) {
+    ifstream in(file);
+    if (!in) return false;
+
+    string line, temp;
+    while (getline(in, line)) {
+        stringstream ss(line);
+        Region r;
+
+        getline(ss, temp, '|'); r.regionkey = stoi(temp);
+        getline(ss, r.name, '|');
+
+        regions.push_back(r);
+    }
+    return true;
+}
+
+/* ============================================================
+   READ ALL TPCH TABLES
+   ============================================================ */
+bool readTPCHData(const string& path,
+                  vector<Customer>& customers,
+                  vector<Orders>& orders,
+                  vector<LineItem>& lineitems,
+                  vector<Supplier>& suppliers,
+                  vector<Nation>& nations,
+                  vector<Region>& regions) {
+
+    return readCustomer(path + "/customer.tbl", customers) &&
+           readOrders(path + "/orders.tbl", orders) &&
+           readLineItem(path + "/lineitem.tbl", lineitems) &&
+           readSupplier(path + "/supplier.tbl", suppliers) &&
+           readNation(path + "/nation.tbl", nations) &&
+           readRegion(path + "/region.tbl", regions);
+}
+
+/* ============================================================
+   WORKER THREAD FUNCTION
+   Each thread processes part of lineitems table
+   ============================================================ */
+void workerFunction(int tid,
+                    int num_threads,
+                    int region_key,
+                    const vector<LineItem>& lineitems,
+                    const unordered_map<int, Orders>& orderMap,
+                    const unordered_map<int, int>& custNation,
+                    const unordered_map<int, int>& suppNation,
+                    const unordered_map<int, int>& nationRegion,
+                    const unordered_map<int, string>& nationName,
+                    map<string, double>& results) {
+
+    map<string, double> local_result;
+
+    // Each thread jumps by num_threads (round-robin)
+    for (size_t i = tid; i < lineitems.size(); i += num_threads) {
+
+        const LineItem& li = lineitems[i];
+
+        // Check order exists in date range
+        auto it = orderMap.find(li.orderkey);
+        if (it == orderMap.end()) continue;
+
+        int custNat = custNation.at(it->second.custkey);
+        int suppNat = suppNation.at(li.suppkey);
+
+        // Customer and supplier must be from same nation
+        if (custNat != suppNat) continue;
+
+        // Nation must belong to selected region
+        if (nationRegion.at(suppNat) != region_key) continue;
+
+        // Revenue calculation
+        local_result[nationName.at(suppNat)] +=
+            li.price * (1.0 - li.discount);
+    }
+
+    // Merge local results into global results safely
+    lock_guard<mutex> lock(result_mutex);
+    for (auto& p : local_result)
+        results[p.first] += p.second;
+}
+
+/* ============================================================
+   EXECUTE TPC-H QUERY 5
+   ============================================================ */
+bool executeQuery5(const string& r_name,
+                   const string& start_date,
+                   const string& end_date,
+                   int num_threads,
+                   const vector<Customer>& customers,
+                   const vector<Orders>& orders,
+                   const vector<LineItem>& lineitems,
+                   const vector<Supplier>& suppliers,
+                   const vector<Nation>& nations,
+                   const vector<Region>& regions,
+                   map<string, double>& results) {
+
+    unordered_map<int, int> custNation, suppNation, nationRegion;
+    unordered_map<int, string> nationName;
+    unordered_map<int, Orders> orderMap;
+
+    // Build lookup maps for fast join
+    for (auto& c : customers) custNation[c.custkey] = c.nationkey;
+    for (auto& s : suppliers) suppNation[s.suppkey] = s.nationkey;
+    for (auto& n : nations) {
         nationName[n.nationkey] = n.name;
         nationRegion[n.nationkey] = n.regionkey;
     }
-    for (const auto& o : orders) {
+
+    // Filter orders by date
+    for (auto& o : orders)
         if (o.orderdate >= start_date && o.orderdate < end_date)
             orderMap[o.orderkey] = o;
-    }
 
-    int asia_region = -1;
-    for (const auto& r : regions)
-        if (r.name == r_name) asia_region = r.regionkey;
+    // Find region key
+    int region_key = -1;
+    for (auto& r : regions)
+        if (r.name == r_name)
+            region_key = r.regionkey;
 
-    auto worker = [&](int tid){
-        std::map<std::string,double> local;
-        for (size_t i = tid; i < lineitems.size(); i += num_threads) {
-            const auto& li = lineitems[i];
-            auto itOrder = orderMap.find(li.orderkey);
-            if (itOrder == orderMap.end()) continue;
-
-            const Orders& o = itOrder->second;
-            int custNat = custNation[o.custkey];
-            int suppNat = suppNation[li.suppkey];
-
-            if (custNat != suppNat) continue;
-            if (nationRegion[suppNat] != asia_region) continue;
-
-            local[nationName[suppNat]] += li.price * (1.0 - li.discount);
-        }
-
-        std::lock_guard<std::mutex> g(result_mutex);
-        for (const auto& p : local)
-            results[p.first] += p.second;
-    };
-
-    std::vector<std::thread> threads;
+    // Start threads
+    vector<thread> threads;
     for (int i = 0; i < num_threads; i++)
-        threads.emplace_back(worker, i);
-    for (auto& t : threads)
-        t.join();
+        threads.emplace_back(workerFunction, i, num_threads,
+                             region_key, cref(lineitems),
+                             cref(orderMap), cref(custNation),
+                             cref(suppNation), cref(nationRegion),
+                             cref(nationName), ref(results));
 
+    for (auto& t : threads) t.join();
     return true;
 }
 
-
-bool outputResults(const std::string& path,
-                   const std::map<std::string,double>& results) {
-
-    std::vector<std::pair<std::string,double>> v(results.begin(), results.end());
-    std::sort(v.begin(), v.end(),
-              [](const auto& a, const auto& b){ return a.second > b.second; });
-
-    std::ofstream out(path);
-    for (const auto& p : v)
+/* ============================================================
+   WRITE OUTPUT TO FILE
+   ============================================================ */
+bool outputResults(const string& path, const map<string, double>& results) {
+    ofstream out(path);
+    for (auto& p : results)
         out << p.first << " | "
-            << std::fixed << std::setprecision(2)
-            << p.second << "\n";
-
+            << fixed << setprecision(2)
+            << p.second << endl;
     return true;
 }
+
+

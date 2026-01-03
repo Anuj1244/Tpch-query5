@@ -107,3 +107,6 @@ If you encounter any issues during build or execution, please check the followin
 - Ensure all dependencies are installed.
 - Verify that the TPCH data is correctly formatted and accessible.
 - Check the command line arguments for correctness.
+
+![My Image](Output.png)
+
